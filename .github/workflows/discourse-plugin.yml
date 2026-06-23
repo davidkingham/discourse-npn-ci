@@ -31,3 +31,7 @@ jobs:
       # Only `latest` (Discourse `tests-passed`) — the branch production tracks.
       # No stable leg here; this repo's sole job is the latest-core canary.
       core_ref: latest
+      # This meta-plugin has no lintable code (no Gemfile/package.json), so the
+      # reusable workflow's rubocop step can't run. Its only purpose is the
+      # combined boot test; linting lives in each individual plugin repo.
+      skip_linting: true
