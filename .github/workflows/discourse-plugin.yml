@@ -1,0 +1,33 @@
+name: Plugin Tests
+
+# Combined "production-mirror" run. about.json lists all five discourse-npn-*
+# plugins as requiredPlugins, so this boots core with every NPN plugin enabled
+# at once — catching cross-plugin breakage the per-plugin suites can't see.
+#
+# Triggers:
+#   - push to main      → every merge
+#   - pull_request      → CI on every PR commit
+#   - workflow_dispatch → run manually from the Actions tab
+#   - schedule (weekly) → the core-update canary; on failure claude-fix reacts
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Mondays at 05:30 UTC — 30 min after the per-plugin runs, so the combined
+    # result lands just after the individual ones in the Actions history.
+    - cron: "30 5 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ci:
+    uses: discourse/.github/.github/workflows/discourse-plugin.yml@v1
+    with:
+      # Only `latest` (Discourse `tests-passed`) — the branch production tracks.
+      # No stable leg here; this repo's sole job is the latest-core canary.
+      core_ref: latest

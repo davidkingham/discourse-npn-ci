@@ -1,0 +1,11 @@
+{
+  "tests": {
+    "requiredPlugins": [
+      "https://github.com/davidkingham/discourse-npn-critique-reply",
+      "https://github.com/davidkingham/discourse-npn-locations",
+      "https://github.com/davidkingham/discourse-npn-revised-critique",
+      "https://github.com/davidkingham/discourse-npn-submissions",
+      "https://github.com/davidkingham/discourse-npn-weekly-challenge"
+    ]
+  }
+}
