@@ -1,6 +1,7 @@
 {
   "tests": {
     "requiredPlugins": [
+      "https://github.com/davidkingham/discourse-npn-critique-engagement",
       "https://github.com/davidkingham/discourse-npn-critique-reply",
       "https://github.com/davidkingham/discourse-npn-locations",
       "https://github.com/davidkingham/discourse-npn-revised-critique",
