@@ -22,9 +22,9 @@ cannot see on its own.
 
 | Layer | Where | What it catches |
 |-------|-------|-----------------|
-| Per-plugin CI | each `discourse-npn-*` repo | that plugin alone vs `latest` + `stable` core |
+| Per-plugin CI | each `discourse-npn-*` repo | that plugin alone vs `latest` core (weekly + on PRs) |
 | **Combined CI (this repo)** | here | all five plugins booting together vs `latest` core |
-| Claude fix-bot | every repo's `claude-fix.yml` | reacts to a failed scheduled/main run: draft PR + report issue |
+| Claude fix-bot | each plugin repo's `claude-fix.yml` (not this repo) | reacts to a failed scheduled/main run: draft PR + report issue |
 
 ## Setup
 
@@ -32,3 +32,35 @@ The fix-bot needs, in this repo:
 
 1. The Claude GitHub App installed (`claude /install-github-app`).
 2. An `ANTHROPIC_API_KEY` repository secret.
+
+The workflow's `permissions` block must include `id-token: write` (claude-code-action
+authenticates via OIDC) and `actions: read` (the bot reads the failed run with
+`gh run view`). Declaring any permissions drops the rest to none, so both have to be
+listed explicitly. Without them the bot fails on its first real trigger with
+"Could not fetch an OIDC token".
+
+## Incident log
+
+- **2026-10-26: weekly run red in six plugin repos; this repo stayed green.**
+  Three unrelated causes landed the same week:
+  - **Core vips socket path (5 repos).** Core turned on libvips image processing by default
+    ([discourse/discourse#44870](https://github.com/discourse/discourse/pull/44870)). The private
+    vips worker bound its Unix socket under `Rails.root/tmp`, and the reusable plugin workflow
+    checks core out at `/__w/<repo>/<repo>`. That put the repo name in the path twice, so any
+    repo name longer than about 25 characters went over Linux's 108-byte socket limit, and
+    `db:migrate` crashed with "too long unix socket path". This repo and `discourse-npn-locations`
+    have short enough names that they passed. Production (`/var/www/discourse`) was never
+    affected. Fixed upstream in
+    [discourse/discourse#45118](https://github.com/discourse/discourse/pull/45118). **Watch for
+    this class of bug when naming new plugin repos**: anything core derives from `Rails.root`
+    gets longer in plugin CI.
+  - **Ruby 4.0 CI image (locations).** `benchmark` is no longer a default gem, and the old
+    rubocop 1.50.2 in the lockfile required it. Bumped rubocop-discourse/rubocop
+    ([discourse-npn-locations#2](https://github.com/davidkingham/discourse-npn-locations/pull/2)).
+  - **New core i18n lint rules (critique-engagement).** Plural keys may only have `one`/`other`,
+    and the phrase "private message" is banned
+    ([discourse-npn-critique-engagement#4](https://github.com/davidkingham/discourse-npn-critique-engagement/pull/4)).
+
+  The fix-bot also failed in every repo: it had never triggered before and was missing the
+  permissions above. That is now fixed in all six plugin repos.
+
