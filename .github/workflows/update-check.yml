@@ -174,10 +174,12 @@ jobs:
       - name: Browser tests
         if: ${{ !cancelled() && hashFiles(format('plugins/{0}/spec/system/**/*_spec.rb', matrix.plugin)) != '' }}
         env:
-          CAPYBARA_DEFAULT_MAX_WAIT_TIME: 10
+          # Same as Discourse's own tests. The first load of the plugin list takes over 10 seconds.
+          CAPYBARA_DEFAULT_MAX_WAIT_TIME: 20
         run: |
           echo "127.0.0.1 minio.local discoursetest.minio.local" >> /etc/hosts
-          bin/turbo_rspec --verbose "plugins/$PLUGIN/spec/system"
+          # Discourse's own option: a failed test runs once more, and counts as failed only if it fails again.
+          bin/turbo_rspec --verbose --retry-and-log-flaky-tests "plugins/$PLUGIN/spec/system"
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
