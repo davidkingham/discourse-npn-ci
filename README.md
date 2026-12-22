@@ -26,6 +26,24 @@ cannot see on its own.
 | **Combined CI (this repo)** | here | all five plugins booting together vs `latest` core |
 | Claude fix-bot | each plugin repo's `claude-fix.yml` (not this repo) | reacts to a failed scheduled/main run: draft PR + report issue |
 
+## Update check
+
+[`update-check.yml`](.github/workflows/update-check.yml) tells the forum's updater whether a
+Discourse commit is safe to install. It picks the newest commit on `latest`, then:
+
+- runs the server, front-end and browser tests of every plugin in [`plugins.txt`](plugins.txt)
+  against that commit
+- runs [`scripts/core_scan.py`](scripts/core_scan.py) over those plugins and the theme components in
+  [`theme-components.txt`](theme-components.txt), looking for imports, site settings, gems and
+  `modifyClass` targets the commit no longer has. Only things missing since the last passing
+  commit fail the check.
+
+The answer is written to `status.json` on the `update-status` branch: `last` is the latest run and
+`passed` is the last commit where everything passed. It runs every Tuesday, ahead of the forum's
+Wednesday update, and from the Actions tab at any time.
+
+When you install a plugin or a theme component on the forum, add it to the list here.
+
 ## Setup
 
 The fix-bot needs, in this repo:

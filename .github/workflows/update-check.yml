@@ -1,0 +1,224 @@
+name: Update check
+
+# Answers one question for the forum's updater: is it safe to install this exact
+# Discourse commit? It picks the newest `latest` commit, runs every NPN plugin's own
+# tests against it, and scans our plugins and theme components for things that commit
+# no longer has. The answer goes to status.json on the `update-status` branch.
+on:
+  workflow_dispatch:
+    inputs:
+      core_sha:
+        description: "Discourse commit to test (default: newest on latest)"
+        required: false
+  pull_request:
+    paths:
+      - ".github/workflows/update-check.yml"
+      - "scripts/**"
+      - "plugins.txt"
+      - "theme-components.txt"
+  schedule:
+    # Tuesday 03:17 UTC, for the forum's Wednesday 09:30 UTC update. GitHub can start
+    # scheduled runs many hours late, so this leaves more than a day.
+    - cron: "17 3 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-check-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    outputs:
+      core: ${{ steps.pick.outputs.core }}
+      plugins: ${{ steps.pick.outputs.plugins }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: pick
+        env:
+          REQUESTED: ${{ inputs.core_sha }}
+        run: |
+          core="$REQUESTED"
+          [ -n "$core" ] || core=$(git ls-remote https://github.com/discourse/discourse refs/heads/latest | cut -f1)
+          [[ "$core" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a full commit id: $core"; exit 1; }
+          echo "core=$core" >> "$GITHUB_OUTPUT"
+          echo "plugins=$(grep -vE '^#|^$' plugins.txt | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+          echo "Discourse commit: $core" >> "$GITHUB_STEP_SUMMARY"
+
+  scan:
+    needs: pick
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - name: Get Discourse, the plugins and the theme components
+        env:
+          CORE: ${{ needs.pick.outputs.core }}
+        run: |
+          fetch_core() {
+            git init -q "$2"
+            git -C "$2" fetch -q --depth 1 https://github.com/discourse/discourse "$1"
+            git -C "$2" checkout -q FETCH_HEAD
+          }
+          fetch_core "$CORE" "$RUNNER_TEMP/core"
+
+          # The last commit that passed is the one to compare with.
+          if git fetch -q --depth 1 origin update-status 2>/dev/null; then
+            passed=$(git show FETCH_HEAD:status.json | jq -r '.passed.core // empty')
+            [ -z "$passed" ] || fetch_core "$passed" "$RUNNER_TEMP/baseline"
+          fi
+
+          mkdir "$RUNNER_TEMP/ours"
+          { grep -vE '^#|^$' plugins.txt | sed 's#^#https://github.com/davidkingham/#'
+            grep -vE '^#|^$' theme-components.txt; } |
+            while read -r url; do
+              git clone -q --depth 1 "$url" "$RUNNER_TEMP/ours/$(basename "$url")" ||
+                echo "::warning::Could not download $url, so it was not checked"
+            done
+      - name: Look for things Discourse no longer has
+        run: |
+          set -o pipefail
+          targets=(); for d in "$RUNNER_TEMP"/ours/*/; do targets+=("$(basename "$d")=$d"); done
+          if [ -d "$RUNNER_TEMP/baseline" ]; then
+            python3 scripts/core_scan.py --core "$RUNNER_TEMP/core" --baseline "$RUNNER_TEMP/baseline" "${targets[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No earlier passing version to compare with, so these are listed without failing." | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/core_scan.py --core "$RUNNER_TEMP/core" "${targets[@]}" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          fi
+
+  plugin:
+    needs: pick
+    name: ${{ matrix.plugin }}
+    runs-on: ubuntu-latest
+    container: discourse/discourse_test:slim-browsers
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        plugin: ${{ fromJSON(needs.pick.outputs.plugins) }}
+    env:
+      RAILS_ENV: test
+      PGUSER: discourse
+      PGPASSWORD: discourse
+      LOAD_PLUGINS: 1
+      CHEAP_SOURCE_MAPS: "1"
+      MINIO_RUNNER_INSTALL_DIR: /home/discourse/.minio_runner
+      USES_PARALLEL_DATABASES: "true"
+      PARALLEL_TEST_PROCESSORS: 2
+      PLUGIN: ${{ matrix.plugin }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Same steps as discourse/.github's discourse-plugin.yml, which can't be called
+      # once per plugin: its concurrency group would make the runs cancel each other.
+      - run: chown root:root .
+      - uses: actions/checkout@v6
+        with:
+          repository: discourse/discourse
+          ref: ${{ needs.pick.outputs.core }}
+      - uses: actions/checkout@v6
+        with:
+          repository: davidkingham/${{ matrix.plugin }}
+          path: plugins/${{ matrix.plugin }}
+      - name: Start Redis and Postgres
+        run: |
+          git config --global user.email "ci@ci.invalid"
+          git config --global user.name "NPN CI"
+          redis-server /etc/redis/redis.conf &
+          chown -R postgres /var/run/postgresql
+          sudo -E -u postgres script/start_test_db.rb
+          sudo -u postgres psql -c "CREATE ROLE $PGUSER LOGIN SUPERUSER PASSWORD '$PGPASSWORD';"
+      - name: Install gems and packages
+        run: |
+          bundle config --local path vendor/bundle
+          bundle config --local deployment true
+          bundle config --local without development
+          bundle install --jobs 4
+          pnpm install --frozen-lockfile
+      - uses: discourse/.github/actions/clone-additional-plugins@v1
+        with:
+          about_json_path: plugins/${{ matrix.plugin }}/about.json
+      - name: Prepare Chromium
+        run: |
+          if bundle info mini_capybara_driver >/dev/null 2>&1; then
+            bundle exec mini_capybara_driver install chromium --headless-shell
+          elif pnpm playwright -V; then
+            pnpm playwright install --with-deps --no-shell chromium
+          fi
+      - name: Set up the databases
+        run: |
+          bin/rake db:create
+          script/silence_successful_output bin/rake db:migrate
+          bin/rake parallel:create
+          script/silence_successful_output bin/rake parallel:migrate
+      - name: Load everything, as production does
+        run: bin/rails zeitwerk:check
+      - name: Server tests
+        if: ${{ !cancelled() && hashFiles(format('plugins/{0}/spec/**/*_spec.rb', matrix.plugin)) != '' }}
+        run: bin/turbo_rspec --verbose --exclude-pattern="*spec/system*" "plugins/$PLUGIN/spec"
+      - name: Build the front end
+        if: ${{ !cancelled() }}
+        env:
+          EMBER_ENV: development
+        run: |
+          export DISCOURSE_DOWNLOAD_PRE_BUILT_ASSETS=1
+          script/assemble_ember_build.rb
+      - name: Front-end tests
+        if: ${{ !cancelled() && hashFiles(format('plugins/{0}/test/javascripts/**', matrix.plugin)) != '' }}
+        env:
+          QUNIT_REUSE_BUILD: 1
+        run: bin/rake "plugin:qunit[$PLUGIN,1200000]"
+      - name: Browser tests
+        if: ${{ !cancelled() && hashFiles(format('plugins/{0}/spec/system/**/*_spec.rb', matrix.plugin)) != '' }}
+        env:
+          CAPYBARA_DEFAULT_MAX_WAIT_TIME: 10
+        run: |
+          echo "127.0.0.1 minio.local discoursetest.minio.local" >> /etc/hosts
+          bin/turbo_rspec --verbose "plugins/$PLUGIN/spec/system"
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: screenshots-${{ matrix.plugin }}
+          path: tmp/capybara/*.png
+          if-no-files-found: ignore
+
+  publish:
+    needs: [pick, scan, plugin]
+    if: ${{ always() && needs.pick.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Write the answer to the update-status branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE: ${{ needs.pick.outputs.core }}
+          OK: ${{ needs.scan.result == 'success' && needs.plugin.result == 'success' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name]')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          old='{}'
+          if git fetch -q --depth 1 origin update-status; then
+            old=$(git show FETCH_HEAD:status.json)
+            git checkout -q -B update-status FETCH_HEAD
+          else
+            git checkout -q --orphan update-status
+            git rm -rfq .
+          fi
+          jq -n --argjson old "$old" --arg core "$CORE" --argjson ok "$OK" --argjson failed "$failed" \
+            --arg run "$RUN" --arg at "$(date -u +%FT%TZ)" \
+            '{core: $core, ok: $ok, failed: $failed, run: $run, at: $at} as $last
+             | {last: $last, passed: (if $ok then $last else $old.passed end)}' > status.json
+          cat status.json
+          git add status.json
+          git commit -qm "Update check: $CORE $([ "$OK" = true ] && echo passed || echo failed)"
+          git push -q origin HEAD:update-status
