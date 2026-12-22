@@ -1,0 +1,9 @@
+# NPN plugins installed on the forum. The update check tests every one of these.
+discourse-npn-critique-engagement
+discourse-npn-critique-reply
+discourse-npn-full-name-usernames
+discourse-npn-locations
+discourse-npn-revised-critique
+discourse-npn-submissions
+discourse-npn-vimeo-upload
+discourse-npn-weekly-challenge
