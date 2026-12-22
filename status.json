@@ -1,12 +1,16 @@
 {
   "last": {
-    "core": "2a49113860a18f456538df9b41ffa5f4cfdbfecb",
-    "ok": false,
-    "failed": [
-      "discourse-npn-weekly-challenge"
-    ],
-    "run": "https://github.com/davidkingham/discourse-npn-ci/actions/runs/51105673998",
-    "at": "2026-12-22T16:35:05Z"
+    "core": "0f5c7b7fa773e24c7de5c48ea0687d842632681c",
+    "ok": true,
+    "failed": [],
+    "run": "https://github.com/davidkingham/discourse-npn-ci/actions/runs/51114757992",
+    "at": "2026-12-22T16:59:43Z"
   },
-  "passed": null
+  "passed": {
+    "core": "0f5c7b7fa773e24c7de5c48ea0687d842632681c",
+    "ok": true,
+    "failed": [],
+    "run": "https://github.com/davidkingham/discourse-npn-ci/actions/runs/51114757992",
+    "at": "2026-12-22T16:59:43Z"
+  }
 }
